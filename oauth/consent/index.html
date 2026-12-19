@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Astro Jump Brain · Sign in</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --muted:#6b6b70; --bg:#f6f5f2; --card:#fff; --line:#e4e2dd; --accent:#3d5afe; --err:#c62828; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#f2f2f2; --muted:#a3a3a8; --bg:#161616; --card:#212121; --line:#333; --accent:#8c9eff; --err:#ef9a9a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--fg);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding:24px; }
+  main { width:100%; max-width:380px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:28px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  p { margin:0 0 16px; color:var(--muted); }
+  label { display:block; font-size:13px; margin:12px 0 4px; }
+  input { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--fg); font:inherit; }
+  button { width:100%; margin-top:16px; padding:11px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--muted); border:1px solid var(--line); margin-top:8px; }
+  button:disabled { opacity:.6; cursor:default; }
+  ul { margin:0 0 8px; padding-left:18px; color:var(--muted); }
+  .err { color:var(--err); margin-top:12px; min-height:1em; }
+  .hidden { display:none; }
+  .who { font-weight:600; color:var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Astro Jump Brain</h1>
+  <p id="lead">Loading…</p>
+
+  <form id="login" class="hidden" autocomplete="on">
+    <label for="email">Work email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button id="loginBtn" type="submit">Sign in</button>
+  </form>
+
+  <section id="consent" class="hidden">
+    <p>Signed in as <span class="who" id="who"></span>.</p>
+    <p><span class="who" id="client">Claude</span> is asking to use the Astro Jump Brain for you. It will be able to:</p>
+    <ul>
+      <li>Look up customer accounts, leads and bookings</li>
+      <li>Read customer emails, notes, Slack and Dialpad calls (never payroll)</li>
+      <li>Add entries to the team outreach log under your name</li>
+    </ul>
+    <button id="approve" type="button">Allow</button>
+    <button id="deny" class="secondary" type="button">Cancel</button>
+    <button id="switch" class="secondary" type="button">Use a different account</button>
+  </section>
+
+  <div class="err" id="err" role="alert"></div>
+</main>
+
+<script type="module">
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const supabase = createClient(
+  "https://nxrbfibsvnhwghutpxee.supabase.co",
+  "sb_publishable_T6A2TgoFGyPZ9l1i34zuLQ_mAaron2M",
+  { auth: { persistSession: true, detectSessionInUrl: false } }
+);
+
+const $ = (id) => document.getElementById(id);
+const show = (id, on = true) => $(id).classList.toggle("hidden", !on);
+const fail = (msg) => { $("err").textContent = msg; };
+const authId = new URLSearchParams(location.search).get("authorization_id");
+
+function go(url) { if (url) location.assign(url); }
+
+async function showConsent() {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) { $("lead").textContent = "Sign in with the email and password Richard set up for you."; show("login"); show("consent", false); return; }
+  const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authId);
+  if (error || !data) { $("lead").textContent = ""; fail(error?.message || "This sign-in link has expired. Start again from Claude."); return; }
+  if (!("authorization_id" in data) && data.redirect_url) { $("lead").textContent = "Returning to Claude…"; go(data.redirect_url); return; }
+  $("lead").textContent = "";
+  $("who").textContent = user.email;
+  $("client").textContent = data.client?.name || data.client?.client_name || "Claude";
+  show("login", false); show("consent");
+}
+
+$("login").addEventListener("submit", async (e) => {
+  e.preventDefault(); fail(""); $("loginBtn").disabled = true;
+  const { error } = await supabase.auth.signInWithPassword({ email: $("email").value.trim().toLowerCase(), password: $("password").value });
+  $("loginBtn").disabled = false;
+  if (error) { fail(error.message === "Invalid login credentials" ? "That email and password don't match." : error.message); return; }
+  await showConsent();
+});
+
+async function decide(approve) {
+  fail(""); $("approve").disabled = $("deny").disabled = true;
+  const fn = approve ? supabase.auth.oauth.approveAuthorization : supabase.auth.oauth.denyAuthorization;
+  const { data, error } = await fn.call(supabase.auth.oauth, authId, { skipBrowserRedirect: true });
+  if (error) { $("approve").disabled = $("deny").disabled = false; fail(error.message); return; }
+  $("lead").textContent = approve ? "Done. Returning to Claude…" : "Cancelled. Returning to Claude…";
+  show("consent", false);
+  go(data?.redirect_url || data?.redirect_to);
+}
+$("approve").addEventListener("click", () => decide(true));
+$("deny").addEventListener("click", () => decide(false));
+$("switch").addEventListener("click", async () => { await supabase.auth.signOut(); show("consent", false); $("lead").textContent = "Sign in with your work email."; show("login"); });
+
+if (!authId) { $("lead").textContent = "Open this page from Claude: add the Astro Jump Brain connector and choose Connect."; }
+else showConsent().catch((e) => fail(String(e?.message || e)));
+</script>
+</body>
+</html>
